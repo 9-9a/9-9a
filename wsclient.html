@@ -1,0 +1,229 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>WebSocket client (address object → URL)</title>
+  <style>
+    body { font-family: system-ui, -apple-system, "Segoe UI", Roboto, Arial; padding: 18px; max-width: 900px; }
+    label { display:block; margin-top:10px; font-weight:600; }
+    input[type="text"], input[type="number"] { width: 260px; padding:6px; margin-top:6px; }
+    button { margin:8px 6px 8px 0; padding:8px 12px; }
+    #log { white-space: pre-wrap; background:#111; color:#dcdcdc; padding:12px; border-radius:6px; min-height:160px; margin-top:12px; }
+    .status { display:inline-block; padding:4px 8px; border-radius:6px; margin-left:8px; font-weight:700; }
+    .s-connecting { background: #ffe599; color:#7a4b00; }
+    .s-open { background:#c6efce; color:#083800; }
+    .s-closed { background:#f8d7da; color:#7a0d0d; }
+  </style>
+</head>
+<body>
+  <h1>WebSocket client — address object → URL</h1>
+
+  <p>This demo converts an <code>address</code> object into a WebSocket URL and opens the connection.</p>
+
+  <label>Host
+    <input id="host" type="text" value="localhost" />
+  </label>
+
+  <label>Port
+    <input id="port" type="number" value="8080" />
+  </label>
+
+  <label>
+    Scheme
+    <select id="scheme">
+      <option value="auto">auto (choose wss for https, ws for http)</option>
+      <option value="ws">ws (plain)</option>
+      <option value="wss">wss (secure)</option>
+    </select>
+  </label>
+
+  <div>
+    <button id="connectBtn">Connect</button>
+    <button id="disconnectBtn" disabled>Disconnect</button>
+    <button id="sendIpBtn" disabled>Ask server: "what is my ip?"</button>
+    <span id="connStatus" class="status s-closed">CLOSED</span>
+  </div>
+
+  <label>Constructed URL:
+    <input id="urlDisplay" type="text" readonly style="width:100%; margin-top:6px;" />
+  </label>
+
+  <div id="log" aria-live="polite"></div>
+
+  <script>
+    // --- user-provided object (we keep this visible as you asked) ---
+    const address = { host: "localhost", port: 8080 };
+
+    // --- UI refs ---
+    const hostInput = document.getElementById('host');
+    const portInput = document.getElementById('port');
+    const schemeSelect = document.getElementById('scheme');
+    const connectBtn = document.getElementById('connectBtn');
+    const disconnectBtn = document.getElementById('disconnectBtn');
+    const sendIpBtn = document.getElementById('sendIpBtn');
+    const urlDisplay = document.getElementById('urlDisplay');
+    const logEl = document.getElementById('log');
+    const connStatus = document.getElementById('connStatus');
+
+    // initialize inputs from the object
+    hostInput.value = address.host || '';
+    portInput.value = address.port || '';
+
+    let ws = null;
+
+    function log(...args) {
+      const time = new Date().toISOString();
+      logEl.textContent += `[${time}] ` + args.map(a => {
+        if (typeof a === 'object') return JSON.stringify(a);
+        return String(a);
+      }).join(' ') + '\n';
+      logEl.scrollTop = logEl.scrollHeight;
+    }
+
+    function setStatus(state) {
+      connStatus.textContent = state;
+      connStatus.className = 'status';
+      if (state === 'OPEN') connStatus.classList.add('s-open');
+      else if (state === 'CONNECTING') connStatus.classList.add('s-connecting');
+      else connStatus.classList.add('s-closed');
+    }
+
+    function buildUrlFromAddress(obj) {
+      // prefer UI values (so user can tweak) but fallback to passed object
+      const host = (hostInput.value || obj.host || '').trim();
+      const port = (portInput.value || obj.port || '').toString().trim();
+      let scheme = schemeSelect.value;
+
+      if (!host) throw new Error('Host empty');
+      if (!port) throw new Error('Port empty');
+
+      // decide scheme
+      if (scheme === 'auto') {
+        // if page is https, prefer wss, otherwise ws
+        scheme = location.protocol === 'https:' ? 'wss' : 'ws';
+      }
+
+      // if host already contains scheme or path, attempt to use as-is
+      // but we still prefer simple host:port assembly for the common case
+      if (host.startsWith('ws://') || host.startsWith('wss://')) {
+        // user entered full URL in host field
+        return `${host}:${port}`;
+      }
+
+      // special-case IPv6 literal host (e.g. [::1])
+      const isIPv6 = host.includes(':') && !host.startsWith('[');
+      const hostPart = isIPv6 ? `[${host}]` : host;
+
+      return `${scheme}://${hostPart}:${port}`;
+    }
+
+    function updateUrlDisplay() {
+      try {
+        const url = buildUrlFromAddress(address);
+        urlDisplay.value = url;
+      } catch (e) {
+        urlDisplay.value = 'Invalid address: ' + e.message;
+      }
+    }
+
+    // update initial display
+    updateUrlDisplay();
+
+    // reflect changes while editing
+    hostInput.addEventListener('input', updateUrlDisplay);
+    portInput.addEventListener('input', updateUrlDisplay);
+    schemeSelect.addEventListener('change', updateUrlDisplay);
+
+    connectBtn.addEventListener('click', () => {
+      if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) {
+        log('Already connected or connecting.');
+        return;
+      }
+
+      let url;
+      try {
+        url = buildUrlFromAddress(address);
+      } catch (err) {
+        log('Error building URL:', err.message);
+        return;
+      }
+
+      log('Connecting to', url);
+      setStatus('CONNECTING');
+
+      try {
+        // The WebSocket constructor requires a string URL.
+        ws = new WebSocket(url);
+
+        ws.addEventListener('open', () => {
+          log('WebSocket open');
+          setStatus('OPEN');
+          connectBtn.disabled = true;
+          disconnectBtn.disabled = false;
+          sendIpBtn.disabled = false;
+        });
+
+        ws.addEventListener('message', (evt) => {
+          // show raw payload and parsed JSON if possible
+          const text = typeof evt.data === 'string' ? evt.data : '[binary]';
+          log('RECV:', text);
+          try {
+            const obj = JSON.parse(text);
+            log('Parsed JSON:', obj);
+          } catch (e) {
+            // not JSON
+          }
+        });
+
+        ws.addEventListener('close', (evt) => {
+          log('WebSocket closed', evt.code, evt.reason || '');
+          setStatus('CLOSED');
+          connectBtn.disabled = false;
+          disconnectBtn.disabled = true;
+          sendIpBtn.disabled = true;
+        });
+
+        ws.addEventListener('error', (err) => {
+          // Note: in browsers the ErrorEvent provides little detail
+          log('WebSocket error', err);
+        });
+      } catch (e) {
+        log('Failed to create WebSocket:', e.message || e);
+        setStatus('CLOSED');
+      }
+
+      // show constructed URL in UI
+      urlDisplay.value = url;
+    });
+
+    disconnectBtn.addEventListener('click', () => {
+      if (!ws) return;
+      try {
+        ws.close(1000, 'bye');
+      } catch (e) {
+        log('Error closing socket:', e);
+      }
+    });
+
+    sendIpBtn.addEventListener('click', () => {
+      if (!ws || ws.readyState !== WebSocket.OPEN) {
+        log('Socket not open');
+        return;
+      }
+      const question = 'what is my ip?';
+      log('SEND:', question);
+      ws.send(question);
+    });
+
+    // convenience: allow press Enter while editing port to update URL
+    portInput.addEventListener('keypress', (ev) => {
+      if (ev.key === 'Enter') updateUrlDisplay();
+    });
+
+    // expose function for debugging in console
+    window._buildUrlFromAddress = () => buildUrlFromAddress(address);
+  </script>
+</body>
+</html>
+
